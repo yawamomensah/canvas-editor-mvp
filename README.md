@@ -1,65 +1,194 @@
-# Canva Clone
+# Canvas Editor MVP
 
-A full-stack graphic design app for creating and editing designs in the browser. The editor uses Fabric.js for canvas objects and interactions, while projects are saved as JSON through a typed Hono API to Neon Postgres.
+**Graphic Design Pro** is a full-stack, browser-based design editor built as a Canva-style MVP. It combines a Fabric.js canvas with Next.js App Router pages, a typed Hono API, Neon/Postgres persistence, Auth.js authentication, Stripe subscriptions, Unsplash assets, and Uploadthing uploads.
 
-## Architecture at a glance
+The application is contained in the `image-ai/` directory.
+
+## Feature overview
+
+| Area | Available features |
+| --- | --- |
+| Project management | Create untitled projects, list recent projects, open projects in the editor, duplicate projects, delete projects, and load projects through paginated queries. |
+| Canvas editing | Add and select shapes, text boxes, headings, subheadings, paragraphs, and images; resize and move objects; change fill and stroke colors; adjust stroke width and dash patterns; set opacity; reorder objects; delete selections. |
+| Text | Change font family and size, bold, italicize, underline, strike through, and align text. The typeface list includes common system and web fonts. |
+| Shapes | Circle, rounded rectangle, rectangle, triangle, inverted triangle, and diamond. |
+| Freehand drawing | Enter drawing mode, change brush color, and adjust brush width. |
+| Images | Browse Unsplash collections, upload images through Uploadthing, and add uploaded or stock images to the canvas. Uploaded images are accepted up to 4 MB. |
+| Image effects | Apply none, Polaroid, sepia, Kodachrome, contrast, brightness, grayscale, brownie, vintage, technicolor, pixelate, invert, blur, sharpen, emboss, remove-color, black-and-white, vibrance, blend-color, hue-rotate, resize, saturation, and gamma filters. |
+| Templates | Browse template records, preview thumbnails, confirm replacement, and load template JSON into the canvas. Templates can be marked Pro and gated by subscription status. |
+| Canvas workspace | Change workspace dimensions and background color, fit the design responsively into the editor viewport, zoom in or out, and keep the workspace centered. |
+| History | Browser-side undo and redo stacks, with save behavior integrated into canvas mutations. |
+| Clipboard | Copy and paste Fabric.js objects within the editor. |
+| Keyboard controls | Ctrl/Cmd+Z undo, Ctrl/Cmd+Y redo, Ctrl/Cmd+C copy, Ctrl/Cmd+V paste, Ctrl/Cmd+S save, Ctrl/Cmd+A select canvas objects, and Backspace delete selected objects. |
+| Import/export | Open a saved JSON document and export the active design workspace as PNG, JPEG, SVG, or JSON. |
+| Authentication | Credentials login, account creation, GitHub OAuth, and Google OAuth through Auth.js with JWT sessions and a Drizzle adapter. |
+| Billing | Stripe Checkout subscription creation, Stripe billing-portal access, subscription status lookup, and signed Stripe webhook processing. |
+| Draft integrations | AI generation and Replicate clients are present, but the AI route and UI do not yet produce or insert a generated image. |
+
+## Architecture
+
+The system is a Next.js monolith: the App Router, React editor, Hono API, database adapter, and external integrations run in one application package.
+
+```mermaid
+flowchart TB
+    User([User])
+
+    subgraph Browser["Next.js browser app"]
+        Router[App Router pages]
+        Dashboard[Dashboard and project UI]
+        Editor[Fabric.js editor]
+        Hooks[Feature hooks]
+        Query[TanStack Query cache]
+        Zustand[Zustand modal state]
+    end
+
+    subgraph Server["Next.js server runtime"]
+        Auth[Auth.js middleware and callbacks]
+        Hono[Hono API under /api]
+        Projects[Project routes]
+        Images[Image routes]
+        Billing[Subscription routes]
+        Users[User routes]
+        AI[AI route scaffold]
+        Upload[Uploadthing route]
+        Drizzle[Drizzle ORM]
+    end
+
+    DB[(Neon Postgres)]
+
+    Unsplash[Unsplash]
+    Stripe[Stripe]
+    Uploadthing[Uploadthing]
+    Replicate[Replicate]
+
+    User --> Router
+    Router --> Dashboard
+    Router --> Editor
+    Dashboard --> Hooks
+    Editor --> Hooks
+    Hooks --> Query
+    Router --> Zustand
+
+    Query -->|Typed Hono client| Hono
+    Auth --> Hono
+    Hono --> Projects
+    Hono --> Images
+    Hono --> Billing
+    Hono --> Users
+    Hono --> AI
+    Hono --> Upload
+
+    Projects --> Drizzle
+    Users --> Drizzle
+    Billing --> Drizzle
+    Auth --> Drizzle
+    Drizzle --> DB
+
+    Images --> Unsplash
+    Billing --> Stripe
+    Upload --> Uploadthing
+    AI -. not yet connected .-> Replicate
+```
+
+### Application layers
+
+1. **Routing and layout**
+   - `src/app/layout.tsx` supplies the session provider, TanStack providers, toasts, and subscription modals.
+   - `(auth)` routes render sign-in and sign-up experiences.
+   - `(dashboard)` routes render project and template discovery.
+   - `src/app/editor/[projectId]/page.tsx` loads a project and mounts the Fabric.js editor.
+
+2. **Feature modules**
+   - `src/features/editor/` owns the canvas implementation, editor tools, and canvas hooks.
+   - `src/features/projects/` owns project queries and mutations.
+   - `src/features/auth/` owns authentication cards and user controls.
+   - `src/features/images/` owns Unsplash image queries.
+   - `src/features/subscriptions/` owns subscription state, paywall behavior, and billing modals.
+
+3. **API boundary**
+   - `src/app/api/[[...route]]/route.ts` mounts Hono route modules on `/api`.
+   - Hono verifies sessions, validates request bodies and parameters, applies ownership checks, and delegates persistence to Drizzle.
+   - `src/lib/hono.ts` creates a typed client whose routes are inferred from the Hono route chain.
+
+4. **Persistence**
+   - Drizzle models users, OAuth and credential auth records, sessions, authenticators, projects, and subscriptions.
+   - A project stores Fabric.js JSON as text, plus name, dimensions, thumbnail URL, template status, and Pro status.
+
+5. **External services**
+   - Neon/Postgres stores application data.
+   - Unsplash supplies stock images.
+   - Uploadthing accepts authenticated image uploads.
+   - Stripe manages checkout, customer billing, and subscription webhooks.
+   - Replicate is configured but is not currently used by the AI request flow.
+
+## Editor architecture
 
 ```mermaid
 flowchart LR
-    User[User] --> Browser[Next.js App Router<br/>dashboard and editor]
-    Browser --> Auth[Auth.js<br/>sessions and identity]
-    Browser --> Query[TanStack Query<br/>queries and mutations]
-    Browser --> Editor[Fabric.js editor<br/>canvas, tools, history]
-    Editor -->|Serialized design JSON| Query
+    EditorComponent[Editor component]
+    FabricCanvas[Fabric.Canvas]
+    UseEditor[useEditor]
+    Load[useLoadState]
+    Events[useCanvasEvents]
+    History[useHistory]
+    Resize[useAutoResize]
+    Clipboard[useClipboard]
+    Hotkeys[useHotkeys]
+    APIState[Debounced TanStack mutation]
 
-    Query -->|Typed Hono client| API[Hono API<br/>validation and authorization]
-    API --> Auth
-    API --> Data[Drizzle ORM]
-    Data --> DB[(Neon Postgres)]
-
-    API --> Unsplash[Unsplash<br/>stock images]
-    API --> Uploadthing[Uploadthing<br/>asset uploads]
-    API --> Stripe[Stripe<br/>subscriptions]
-    API -. AI image route scaffold .-> Replicate[Replicate integration]
+    EditorComponent -->|Creates canvas| FabricCanvas
+    EditorComponent -->|Initial project data| UseEditor
+    UseEditor --> Load
+    UseEditor --> Events
+    UseEditor --> History
+    UseEditor --> Resize
+    UseEditor --> Clipboard
+    UseEditor --> Hotkeys
+    Events -->|object and selection changes| History
+    History -->|serialized JSON, width, height| APIState
+    APIState -->|PATCH project| EditorComponent
 ```
 
-The app separates the interactive editor, API, and persistent data while keeping them in one Next.js project. The editor owns the live canvas state; feature hooks call the Hono API through a typed client; API handlers validate requests, check authentication, and access Postgres through Drizzle.
+The `Editor` component creates a `fabric.Canvas`, initializes the workspace as a named clip rectangle, and registers sidebars and toolbars against the editor API produced by `useEditor`.
 
-## How the editor and save flow work
+Important editor behaviors:
+
+- `useLoadState` restores saved Fabric.js JSON and initializes a single history entry.
+- `useHistory` stores JSON snapshots for undo and redo and triggers debounced server saves.
+- `useCanvasEvents` observes object additions, modifications, removals, and selections.
+- `useAutoResize` uses a `ResizeObserver` to fit and center the workspace while preserving its document dimensions.
+- `useClipboard` provides Fabric.js object copy/paste behavior.
+- `useHotkeys` handles editor shortcuts while ignoring typing in inputs and textareas.
+- The active tool state controls the left tool rail and the relevant 360-pixel side panel.
+
+### Save flow
 
 ```mermaid
 sequenceDiagram
     actor User
-    participant Page as Editor route
-    participant Query as TanStack Query
-    participant API as Hono API
-    participant DB as Neon / Drizzle
-    participant Canvas as Fabric.js editor
+    participant Canvas as Fabric.js Canvas
+    participant Event as Canvas Event Hooks
+    participant History as useHistory
+    participant Query as TanStack Mutation
+    participant Hono as Hono API
+    participant DB as Drizzle / Neon
 
-    User->>Page: Open /editor/{projectId}
-    Page->>Query: Load project
-    Query->>API: GET /api/projects/{id}
-    API->>API: Verify session and project ownership
-    API->>DB: Read project
-    DB-->>API: Project JSON and dimensions
-    API-->>Query: Project data
-    Query-->>Canvas: Initialize editor with saved state
-
-    User->>Canvas: Edit text, shapes, images, or layout
-    Canvas->>Canvas: Update canvas and local undo/redo history
-    Canvas->>Query: Save serialized JSON and dimensions
-    Query->>API: PATCH /api/projects/{id}
-    API->>API: Validate input and verify ownership
-    API->>DB: Update project and updatedAt
-    DB-->>API: Updated project
-    API-->>Query: Success
+    User->>Canvas: Add, move, edit, or style an object
+    Canvas->>Event: object or selection event
+    Event->>History: save()
+    History->>History: Serialize JSON; push undo snapshot
+    History->>Query: debounced { json, width, height }
+    Query->>Hono: PATCH /api/projects/:id
+    Hono->>Hono: Verify session and project ownership
+    Hono->>DB: Update project JSON and updatedAt
+    DB-->>Hono: Updated project
+    Hono-->>Query: Success or error
+    Query-->>User: Saved / failed status
 ```
 
-The editor’s `useEditor` hook coordinates the Fabric.js canvas, selection, tools, keyboard shortcuts, clipboard, resizing, loading, and history. Canvas history is maintained in the browser for undo/redo. Project persistence stores the serialized Fabric.js document (`json`) along with its name and dimensions.
+Canvas mutations are persisted with a 500 ms debounce. Undo and redo are local Fabric.js history operations; server state is updated through the same save callback.
 
-## Design and data model
-
-A project belongs to a user. Its canvas document is stored as serialized JSON, with width, height, and an optional thumbnail URL alongside it. Templates are projects marked with `isTemplate`; project records can also carry an `isPro` flag.
+## Data model
 
 ```mermaid
 erDiagram
@@ -72,16 +201,19 @@ erDiagram
     USER {
         text id PK
         text name
-        text email
+        text email UK
         text password
+        text image
+        timestamp emailVerified
     }
     PROJECT {
         text id PK
-        text userId FK
         text name
+        text description
+        text userId FK
         text json
-        integer width
         integer height
+        integer width
         text thumbnailUrl
         boolean isTemplate
         boolean isPro
@@ -96,81 +228,76 @@ erDiagram
         text priceId
         text status
         timestamp currentPeriodEnd
+        timestamp createdAt
+        timestamp updatedAt
     }
 ```
 
-Auth.js account, session, verification-token, and authenticator tables support authentication. Drizzle schema definitions are in `image-ai/src/db/schema.ts`; the Neon connection is configured in `image-ai/src/db/drizzle.ts`.
+Project ownership is enforced in project API operations. The templates endpoint is authenticated and public to authenticated users, with Pro status stored on each template rather than computed in the database.
 
-## Project API and access boundaries
+## API surface
 
-The Hono app is mounted under `/api` and exposes route modules for projects, images, AI, subscriptions, and users. Auth configuration is applied at the API boundary. Project handlers use Zod validation and, for user-specific project operations, filter by both project ID and the authenticated user ID.
+| Route group | Implemented operations |
+| --- | --- |
+| `/api/projects` | Create, read, update, delete, duplicate, paginate recent projects, and list templates. |
+| `/api/images` | Fetch 50 random Unsplash photos from collection `317099`. |
+| `/api/subscriptions` | Create a Checkout session, open a billing portal, read current subscription status, and process Stripe webhooks. |
+| `/api/users` | Register a credentials account with bcrypt password hashing and duplicate-email protection. |
+| `/api/ai` | Validate `POST /generate-image` with a prompt. The route currently has no image-generation implementation. |
+| `/api/uploadthing` | Serve the authenticated Uploadthing image-upload router. |
 
-The browser uses Hono’s typed client (`src/lib/hono.ts`). Project feature hooks wrap requests with TanStack Query and invalidate relevant project queries after mutations.
+All project and subscription routes that require a user require a verified Auth.js session. The API uses Zod validation and Drizzle for persistence.
 
-| Area | Route group | Purpose |
-| --- | --- | --- |
-| Projects | `/api/projects` | Create, retrieve, update, delete, duplicate, list projects, and list templates |
-| Images | `/api/images` | Retrieve stock images from Unsplash |
-| Subscriptions | `/api/subscriptions` | Start checkout, retrieve subscription status, open the billing portal, and process Stripe webhooks |
-| AI | `/api/ai` | Image generation endpoint scaffold |
-
-> AI integration status: the AI route currently defines a prompt-validated `POST /generate-image` handler, but the inspected handler does not yet invoke the Replicate client or return a generated image.
-
-## Main capabilities
-
-- Create and manage design projects and templates.
-- Edit a Fabric.js canvas with text, shapes, images, drawing, and object styling.
-- Resize and zoom the workspace; arrange objects and adjust colors, strokes, opacity, and filters.
-- Undo and redo editor changes, and use keyboard shortcuts and clipboard operations.
-- Export canvas designs and JSON from the editor.
-- Search or browse stock images through Unsplash.
-- Upload assets through Uploadthing.
-- Manage subscriptions and billing through Stripe.
-- Sign in with credentials, GitHub, or Google through Auth.js.
-
-## Repository map
+## Repository structure
 
 ```text
 .
 ├── README.md
-└── image-ai/                         Next.js application and package root
-    ├── package.json                  Scripts and dependencies
-    ├── drizzle.config.ts             Drizzle Kit configuration
+└── image-ai/
+    ├── package.json                 npm scripts and dependencies
+    ├── drizzle.config.ts            Drizzle Kit database configuration
+    ├── drizzle/                     SQL migrations and migration metadata
+    ├── public/                      Static and demo template assets
     └── src/
-        ├── app/                      App Router pages and API entry points
-        │   ├── (auth)/               Authentication pages
-        │   ├── (dashboard)/          Project dashboard and templates
-        │   ├── api/[[...route]]/      Hono API entry point and route modules
-        │   └── editor/[projectId]/    Project editor route
-        ├── auth.config.ts            Auth.js providers, adapter, and callbacks
-        ├── db/
-        │   ├── drizzle.ts            Neon database client
-        │   └── schema.ts             Auth, project, and subscription tables
+        ├── app/
+        │   ├── (auth)/              Sign-in and sign-up routes
+        │   ├── (dashboard)/         Dashboard, project list, and templates
+        │   ├── editor/[projectId]/  Project editor route
+        │   ├── api/[[...route]]/    Hono API and Uploadthing endpoints
+        │   ├── layout.tsx           Global providers and modals
+        │   └── globals.css          Global styles
+        ├── auth.ts                  Auth.js initialization
+        ├── auth.config.ts           Providers, adapter, JWT, and callbacks
+        ├── middleware.ts            Auth middleware export
+        ├── db/                      Drizzle client and schema
         ├── features/
-        │   ├── auth/                 Authentication UI and feature logic
-        │   ├── editor/               Fabric.js editor, tools, and hooks
-        │   ├── images/               Image queries and UI
-        │   ├── projects/             Project queries, mutations, and UI
-        │   └── subscriptions/        Subscription state and billing UI
-        ├── components/               Shared components and UI primitives
-        ├── hooks/                    Shared React hooks
-        └── lib/                      API client and integration clients
+        │   ├── auth/                Authentication UI and hooks
+        │   ├── editor/              Fabric.js editor and tool panels
+        │   ├── images/              Unsplash image client hooks
+        │   ├── projects/            Project data hooks
+        │   └── subscriptions/       Checkout, billing, paywall, and modals
+        ├── components/              Shared UI and provider components
+        ├── hooks/                   Shared confirmations and utilities
+        └── lib/                     Hono, service, and integration clients
 ```
 
-## Technology
+## Technology stack
 
-- Web framework: Next.js 14, React 18, TypeScript
-- Canvas editor: Fabric.js
-- API: Hono, with Zod request validation and a typed Hono client
-- Client data and state: TanStack Query and Zustand
-- Database: Neon Postgres, Drizzle ORM, Drizzle Kit
-- Authentication: Auth.js / NextAuth with the Drizzle adapter
-- Integrations: Stripe, Unsplash, Uploadthing, and Replicate
-- UI: Tailwind CSS, Radix UI, shadcn/ui components
+- **Framework:** Next.js 14 App Router, React 18, TypeScript
+- **Canvas:** Fabric.js 5
+- **API:** Hono 4 with Zod validation
+- **Client state:** TanStack React Query 5 and Zustand
+- **Database:** Neon serverless Postgres and Drizzle ORM
+- **Authentication:** Auth.js / NextAuth v5 beta, Drizzle adapter
+- **Payments:** Stripe
+- **Media:** Unsplash and Uploadthing
+- **AI integration:** Replicate SDK (configured, not implemented in the route flow)
+- **Styling:** Tailwind CSS, Radix UI, and shadcn/ui patterns
+- **Forms and UI:** React Hook patterns, Sonner toasts, Lucide/React Icons
 
-## Local development
+## Local setup
 
-The Next.js app and `package.json` are in `image-ai/`.
+Run all application commands from `image-ai/`.
 
 ```bash
 cd image-ai
@@ -178,37 +305,78 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open `http://localhost:3000`.
 
-### Environment configuration
+### Required environment variables
 
-Create `image-ai/.env.local` and configure the services used by the app. The source references these variables:
+Create `image-ai/.env.local`:
 
-- `DATABASE_URL` — Neon Postgres connection string
-- `AUTH_SECRET` — Auth.js secret
-- `NEXT_PUBLIC_APP_URL` — application URL used by the typed API client and Stripe redirects
-- `NEXT_PUBLIC_UNSPLASH_ACCESS_KEY` — Unsplash access key
-- `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, and `STRIPE_WEBHOOK_SECRET` — Stripe billing configuration
-- `REPLICATE_API_TOKEN` — Replicate client credential
+```dotenv
+# Application and database
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+DATABASE_URL=
+AUTH_SECRET=
 
-Configure the Auth.js GitHub and Google provider credentials and Uploadthing credentials as required by those integrations. Keep secrets server-side; only variables intentionally prefixed with `NEXT_PUBLIC_` are exposed to the browser.
+# Auth providers
+AUTH_GITHUB_ID=
+AUTH_GITHUB_SECRET=
+AUTH_GOOGLE_ID=
+AUTH_GOOGLE_SECRET=
 
-### Useful commands
+# Unsplash
+NEXT_PUBLIC_UNSPLASH_ACCESS_KEY=
 
-Run these from `image-ai/`:
+# Stripe
+STRIPE_SECRET_KEY=
+STRIPE_PRICE_ID=
+STRIPE_WEBHOOK_SECRET=
+
+# Uploadthing
+UPLOADTHING_TOKEN=
+
+# Optional until AI generation is implemented
+REPLICATE_API_TOKEN=
+```
+
+Provider-specific names may vary by Auth.js provider configuration; if using the provider conventions supported by the installed Auth.js version, GitHub and Google also commonly use `GITHUB_ID` / `GITHUB_SECRET` and `GOOGLE_ID` / `GOOGLE_SECRET`. Uploadthing can additionally require credentials configured through the provider dashboard or project environment.
+
+### Database setup
 
 ```bash
-npm run dev           # Start the Next.js development server
-npm run build         # Build the production app
-npm run start         # Run the production server
-npm run lint          # Run the configured Next.js lint command
+npm run db:generate
+npm run db:migrate
+npm run db:studio
+```
+
+The SQL migrations are under `image-ai/drizzle/`. `DATABASE_URL` must point to the Neon or Postgres database used by Drizzle.
+
+### Stripe webhook setup
+
+Expose the local server and forward signed Stripe events to:
+
+```text
+POST /api/subscriptions/webhook
+```
+
+The webhook handler expects a valid `Stripe-Signature` header and processes `checkout.session.completed` and `invoice.payment_succeeded`.
+
+## Development commands
+
+```bash
+npm run dev           # Next.js development server
+npm run build         # Production build
+npm run start         # Production server
+npm run lint          # Next.js lint
 npm run db:generate   # Generate Drizzle migrations
 npm run db:migrate    # Apply Drizzle migrations
 npm run db:studio     # Open Drizzle Studio
 ```
 
-## Notes
+## Current implementation notes
 
-- The application code is under `image-ai/`, not at the repository root.
-- The API is a Hono app exposed through a catch-all Next.js route at `src/app/api/[[...route]]/route.ts`.
-- The README setup instructions should be checked against the deployment environment before publishing, especially for Auth.js provider and Uploadthing variable names.
+- The AI sidebar and `/api/ai/generate-image` route are UI/API scaffolds; they do not currently call Replicate or add an image to the canvas.
+- Template replacement reloads saved JSON and requires confirmation. Templates marked `isPro` open the subscription modal when the current subscription is not active.
+- Workspace dimensions and background are managed through the settings panel; the source should be checked for string/number initialization issues if resizing does not reflect the current workspace immediately.
+- The Unsplash endpoint uses a fixed collection and fixed result count rather than user search.
+- The project API uses ownership checks for project reads and mutations.
+- The app has no automated test suite or dedicated test script in the inspected package configuration.
