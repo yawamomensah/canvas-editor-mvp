@@ -176,7 +176,7 @@ sequenceDiagram
     User->>Canvas: Add, move, edit, or style an object
     Canvas->>Event: object or selection event
     Event->>History: save()
-    History->>History: Serialize JSON; push undo snapshot
+    History->>History: Serialize JSON and push undo snapshot
     History->>Query: debounced { json, width, height }
     Query->>Hono: PATCH /api/projects/:id
     Hono->>Hono: Verify session and project ownership
