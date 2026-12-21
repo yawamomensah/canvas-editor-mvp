@@ -61,7 +61,9 @@ export default {
           return user;
         },
       }),
-      GitHub,
+      GitHub({
+         issuer: "https://github.com/login/oauth",
+      }),
       Google,
     ],
     pages: {
