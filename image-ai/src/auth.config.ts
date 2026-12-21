@@ -62,9 +62,12 @@ export default {
         },
       }),
       GitHub({
-         issuer: "https://github.com/login/oauth",
+        issuer: "https://github.com/login/oauth",
+        allowDangerousEmailAccountLinking: true,
       }),
-      Google,
+      Google({
+        allowDangerousEmailAccountLinking: true,
+      }),
     ],
     pages: {
       signIn: '/sign-in',
